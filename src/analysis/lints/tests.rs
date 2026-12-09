@@ -4342,3 +4342,36 @@ fun top(p: String, f: String.() -> Int): Int {
     );
 }
 
+
+#[test]
+fn library_enum_entry_is_unresolved() {
+    if !Fixture::new().typed() {
+        return;
+    }
+    let found = compiler(
+        r#"package a
+
+import java.util.concurrent.TimeUnit
+
+fun f() {
+    println(DeprecationLevel.WARNING)
+    println(DeprecationLevel.DOES_NOT_EXIST)
+    println(TimeUnit.SECONDS)
+    println(TimeUnit.DOES_NOT_EXIST)
+    println(DeprecationLevel.valueOf("ERROR"))
+    println(DeprecationLevel.entries)
+    println(TimeUnit.values())
+    println(TimeUnit.SECONDS.toMillis(1))
+    println(TimeUnit.of(java.time.temporal.ChronoUnit.SECONDS))
+    println(TimeUnit.valueOf("SECONDS"))
+    println(TimeUnit.entries)
+    println(TimeUnit.toMillis(1))
+    when (TimeUnit.DAYS) {
+        TimeUnit.DAYS -> println()
+        else -> println()
+    }
+}
+"#,
+    );
+    assert_eq!(found, vec!["UNRESOLVED_REFERENCE: DOES_NOT_EXIST", "UNRESOLVED_REFERENCE: DOES_NOT_EXIST", "UNRESOLVED_REFERENCE: toMillis"], "{found:#?}");
+}

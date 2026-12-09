@@ -423,12 +423,18 @@ fn local_callable_on_receiver(e: &Engine, l: &crate::analysis::ide::infer::Local
     !l.ty.as_ref().is_some_and(plain)
 }
 
-/// `name` is nothing reachable through project classifier `c`: no nested classifier, enum
-/// entry, object or companion member, or extension on the companion. With `instance`, it
-/// must be an instance member instead (otherwise it may be one).
+/// `name` is nothing reachable through project classifier or library enum `c`: no nested
+/// classifier, enum entry, object or companion member, or extension on the companion. With
+/// `instance`, it must be an instance member instead (otherwise it may be one).
 fn static_name_missing(e: &Engine, c: &crate::analysis::resolve::Classifier, name: &str, instance: bool) -> bool {
     let sym = c.symbol();
-    if !matches!(sym.origin, Origin::Source { .. }) || !matches!(sym.kind, SymbolKind::Class | SymbolKind::Enum | SymbolKind::Object | SymbolKind::Interface) {
+    // The entries and static members of library and built-in enums are all read from their
+    // class files (or `.kotlin_builtins`).
+    let known = match sym.origin {
+        Origin::Source { .. } => matches!(sym.kind, SymbolKind::Class | SymbolKind::Enum | SymbolKind::Object | SymbolKind::Interface),
+        Origin::Library { .. } | Origin::Builtin => sym.kind == SymbolKind::Enum,
+    };
+    if !known {
         return false;
     }
     // Generated for enums; `Companion` names the companion object.
