@@ -145,7 +145,9 @@ impl State {
             let declared = if matches!(d.kind(), SyntaxKind::FUN | SyntaxKind::CLASS | SyntaxKind::OBJECT_DECLARATION) { d.text_range().start() } else { d.text_range().end() };
             in_block && declared <= start
         };
-        if self.local_names.get(name).is_some_and(|ds| ds.iter().any(visible)) {
+        // After a receiver, a local is only reachable when it is a local extension function or of
+        // function type with receiver; `name_ref` checks that with the local's type.
+        if !member && self.local_names.get(name).is_some_and(|ds| ds.iter().any(visible)) {
             return true;
         }
         let scope = self.scope_names.get_or_insert_with(|| {
@@ -346,8 +348,10 @@ fn name_ref(cx: &Cx, e: &Engine, nr: &SyntaxNode, st: &mut State, out: &mut Sink
         if smart_cast_possible(nr, st) || st.exists(cx, e, &name, nr, true) {
             return;
         }
-        // `x.f()` with a local `f` of function type with receiver (`it` of `T.() -> R`).
-        if e.resolve_name_text(nr, &name).iter().any(|d| matches!(d, Def::Local(_))) {
+        // `x.f()` with a local extension function, or a local `f` of function type with receiver
+        // (`it` of `T.() -> R`). Only a call can reach a local through a receiver, and only one
+        // of those kinds: `this.param` and `this.g()` with `g: (Int) -> Unit` are unresolved.
+        if expr != *nr && e.resolve_name_text(nr, &name).iter().any(|d| matches!(d, Def::Local(l) if local_callable_on_receiver(e, l))) {
             return;
         }
         // `E.B` / `Obj.f()` on a project class, object or enum.
@@ -399,6 +403,24 @@ fn name_ref(cx: &Cx, e: &Engine, nr: &SyntaxNode, st: &mut State, out: &mut Sink
         }
     }
     out.report(&UNRESOLVED_REFERENCE_EXPR, tok.text_range(), format!("Unresolved reference '{name}'."), None);
+}
+
+/// Local `l` may be called as `x.l()`: a local function (possibly an extension), or a value
+/// whose type is not known to be a function type without receiver.
+fn local_callable_on_receiver(e: &Engine, l: &crate::analysis::ide::infer::LocalDef) -> bool {
+    if matches!(l.kind, LocalKind::Function | LocalKind::Class) {
+        return true;
+    }
+    // `Function1<Int, Unit>` is `(Int) -> Unit`: no receiver either.
+    let plain = |t: &TypeRef| match strip(&e.expand_aliases(t)) {
+        TypeRef::Function { receiver: None, .. } => true,
+        TypeRef::Named { fq: Some(fq), .. } => {
+            let n = fq.strip_prefix("kotlin.Function").or_else(|| fq.strip_prefix("kotlin.coroutines.SuspendFunction"));
+            n.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        }
+        _ => false,
+    };
+    !l.ty.as_ref().is_some_and(plain)
 }
 
 /// `name` is nothing reachable through project classifier `c`: no nested classifier, enum

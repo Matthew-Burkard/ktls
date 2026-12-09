@@ -575,6 +575,25 @@ impl<'s> Engine<'s> {
         }
     }
 
+    /// `t` with type aliases followed until it is not one (`Cb` for `typealias Cb = (Int) -> Unit`
+    /// is the function type). Nullability carries over; type arguments of the alias are not
+    /// substituted.
+    pub fn expand_aliases(&self, t: &TypeRef) -> TypeRef {
+        let mut t = t.clone();
+        for _ in 0..8 {
+            let TypeRef::Named { fq: Some(fq), nullable, .. } = strip(&t) else { break };
+            match self.res.find_classifier(fq) {
+                Some(Classifier::LibraryAlias(a)) | Some(Classifier::Source(a)) if a.kind == SymbolKind::TypeAlias => {
+                    let Some(target) = a.ty.as_ref() else { break };
+                    let nullable = *nullable;
+                    t = self.resolve_declared(&a, target).nullable(nullable);
+                }
+                _ => break,
+            }
+        }
+        t
+    }
+
     /// The class a type alias stands for (`fq` itself otherwise).
     fn expand_alias(&self, fq: &str) -> String {
         match self.res.find_classifier(fq) {

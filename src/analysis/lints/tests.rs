@@ -4257,3 +4257,88 @@ fn redundant_conversion_of_arithmetic() {
         assert!(!redundant(body), "{body}");
     }
 }
+
+#[test]
+fn this_qualified_parameter_is_unresolved() {
+    if !Fixture::new().typed() {
+        return;
+    }
+    let found = compiler(
+        r#"package a
+
+class Logger { fun info(s: String) {} }
+
+class Service(val log: Logger) {
+    val prop = 1
+    fun foo(isNotClassVariable: String) {
+        log.info("${this.isNotClassVariable}")
+        log.info("${this.prop}")
+        this.isNotClassVariable.length
+    }
+    fun bar(callback: (Int) -> Unit, nullable: ((Int) -> Unit)?, ext: Int.() -> Unit) {
+        this.callback(1)
+        this.nullable?.invoke(1)
+        callback(1)
+        1.ext()
+        val local: (String) -> Int = { it.length }
+        this.local("x")
+        listOf(1).forEach { n -> this.n.toString() }
+    }
+    fun aliased(cb: Cb, chained: Chained, onString: OnString, onStringChained: OnStringChained) {
+        this.cb(1)
+        this.chained(1)
+        "x".onString()
+        "x".onStringChained()
+        val localCb: Cb = cb
+        this.localCb(1)
+        val localOn: OnString = onString
+        "x".localOn()
+    }
+}
+
+typealias Cb = (Int) -> Unit
+typealias Chained = Cb
+typealias Handler<T> = (T) -> Unit
+typealias Fn1 = Function1<Int, Unit>
+
+class Generic {
+    fun f(h: Handler<Int>, n: Handler<Int>?, k: Fn1, direct: Function1<Int, Unit>, r: OnString) {
+        this.h(1)
+        this.n?.invoke(1)
+        this.k(1)
+        this.direct(1)
+        h(1)
+        k(1)
+        "x".r()
+    }
+}
+typealias OnString = String.() -> Int
+typealias OnStringChained = OnString
+
+fun top(p: String, f: String.() -> Int): Int {
+    fun String.twice() = this + this
+    return p.f() + p.twice().length
+}
+"#,
+    );
+    assert_eq!(
+        found,
+        vec![
+            "UNRESOLVED_REFERENCE: isNotClassVariable",
+            "UNRESOLVED_REFERENCE: isNotClassVariable",
+            "UNRESOLVED_REFERENCE: callback",
+            "UNRESOLVED_REFERENCE: nullable",
+            "UNRESOLVED_REFERENCE: local",
+            "UNRESOLVED_REFERENCE: n",
+            "UNRESOLVED_REFERENCE: cb",
+            "UNRESOLVED_REFERENCE: chained",
+            "UNRESOLVED_REFERENCE: localCb",
+            "UNRESOLVED_REFERENCE: h",
+            "UNRESOLVED_REFERENCE: n",
+            "UNRESOLVED_REFERENCE: k",
+            "UNRESOLVED_REFERENCE: direct",
+        ],
+        "{found:#?}"
+    );
+}
+

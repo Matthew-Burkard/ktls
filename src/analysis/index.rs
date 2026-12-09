@@ -88,26 +88,26 @@ impl SourceIndex {
                 idx.add_classifiers(d, loc);
             }
         }
-        // Second pass: whether a declared type may be a function type depends on the type
-        // aliases of every file.
-        fn aliases(d: &SourceDecl, out: &mut HashSet<String>) {
+        // Second pass: whether a declared type may be a function type with receiver depends on
+        // the type aliases of every file.
+        fn aliases(d: &SourceDecl, out: &mut HashMap<String, Vec<Option<TypeRef>>>) {
             if d.symbol.kind == SymbolKind::TypeAlias {
-                out.insert(d.symbol.name.clone());
+                out.entry(d.symbol.name.clone()).or_default().push(d.symbol.ty.clone());
             }
             d.children.iter().for_each(|c| aliases(c, out));
         }
-        fn receiver_names(d: &SourceDecl, aliases: &HashSet<String>, out: &mut HashSet<String>) {
+        fn receiver_names(d: &SourceDecl, aliases: &Aliases, out: &mut HashSet<String>) {
             let s = &d.symbol;
             let property = matches!(s.kind, SymbolKind::Property | SymbolKind::Field);
-            if s.receiver.is_some() || (property && s.ty.as_ref().is_none_or(|t| may_be_function(t, aliases))) {
+            if s.receiver.is_some() || (property && s.ty.as_ref().is_none_or(|t| may_be_receiver_function(t, aliases, 0))) {
                 out.insert(s.name.clone());
             }
-            out.extend(s.params.iter().filter(|p| may_be_function(&p.ty, aliases)).map(|p| p.name.clone()));
+            out.extend(s.params.iter().filter(|p| may_be_receiver_function(&p.ty, aliases, 0)).map(|p| p.name.clone()));
             d.children.iter().for_each(|c| receiver_names(c, aliases, out));
         }
-        let mut alias_names = HashSet::new();
-        summaries.iter().flat_map(|(s, _)| &s.decls).for_each(|d| aliases(d, &mut alias_names));
-        summaries.iter().flat_map(|(s, _)| &s.decls).for_each(|d| receiver_names(d, &alias_names, &mut idx.receiver_names));
+        let mut alias_targets = HashMap::new();
+        summaries.iter().flat_map(|(s, _)| &s.decls).for_each(|d| aliases(d, &mut alias_targets));
+        summaries.iter().flat_map(|(s, _)| &s.decls).for_each(|d| receiver_names(d, &alias_targets, &mut idx.receiver_names));
         idx
     }
 
@@ -183,13 +183,21 @@ impl SourceIndex {
     }
 }
 
-/// `ty` may be a function type, whose value can be invoked as `x.name()`. Named types
-/// count when a project type alias has their name (library aliases of function types are
-/// rare enough to ignore).
-fn may_be_function(ty: &TypeRef, aliases: &HashSet<String>) -> bool {
+/// Project type aliases by simple name: the aliased types (`None`: not written).
+type Aliases = HashMap<String, Vec<Option<TypeRef>>>;
+
+/// `ty` may be a function type with receiver, whose value can be invoked as `x.name()`.
+/// Named types count when a project type alias of their simple name may stand for one
+/// (library aliases of function types are rare enough to ignore).
+fn may_be_receiver_function(ty: &TypeRef, aliases: &Aliases, depth: u8) -> bool {
     match ty {
-        TypeRef::Named { name, .. } => aliases.contains(name.rsplit('.').next().unwrap_or(name)),
-        TypeRef::Platform(t) => may_be_function(t, aliases),
+        TypeRef::Named { name, .. } => aliases.get(name.rsplit('.').next().unwrap_or(name)).is_some_and(|targets| {
+            // Alias chains (or cycles) too deep to follow count as possible.
+            depth >= 8 || targets.iter().any(|t| t.as_ref().is_none_or(|t| may_be_receiver_function(t, aliases, depth + 1)))
+        }),
+        TypeRef::Platform(t) => may_be_receiver_function(t, aliases, depth),
+        // `(Int) -> Unit` is only invoked directly: `x.f(1)` does not reach it.
+        TypeRef::Function { receiver: None, .. } => false,
         _ => true,
     }
 }
