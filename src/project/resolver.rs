@@ -586,10 +586,16 @@ impl Resolver {
             return None;
         }
         let desc = self.descriptor(module, version);
-        if (desc.packaging == "pom" || desc.no_files) && classifier.is_none() {
+        if desc.no_files && classifier.is_none() {
             return None;
         }
         let repos = self.repos();
+        // Like Gradle, use the jar of a module with `pom` packaging when one is published:
+        // libraries are sometimes published with the wrong packaging. A BOM has none.
+        if desc.packaging == "pom" && classifier.is_none() {
+            let coord = desc.artifact_coord.clone().unwrap_or_else(|| Coordinate::new(&module.group, &module.artifact, version));
+            return self.loader.repo.artifact(&coord, None, "jar", repos);
+        }
         if classifier.is_none() {
             for rel in &desc.files {
                 let file_name = rel.rsplit('/').next().unwrap_or(rel).to_string();
@@ -833,5 +839,50 @@ mod tests {
         assert_eq!(versions(&res), vec!["c:1:Compile", "core-jvm:1.0:Compile"]);
         let core = res.artifacts.iter().find(|a| a.coord.artifact == "core-jvm").unwrap();
         assert!(core.file.as_ref().unwrap().ends_with("core-jvm-1.0.jar"), "{:?}", core.file);
+    }
+
+    #[test]
+    fn pom_packaging_uses_a_jar_when_published() {
+        // Internal libraries are sometimes published with `<packaging>pom</packaging>` and a jar;
+        // Gradle uses the jar when it exists.
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        pom(d, "g", "lib", "1", &[], "<packaging>pom</packaging>");
+        pom(d, "g", "bom", "1", &[], "<packaging>pom</packaging>");
+        std::fs::remove_file(d.join("m2/g/bom/1/bom-1.jar")).unwrap();
+        let r = resolver(d, Strategy::Highest);
+        let res = r.resolve(&[Request::new(ModuleId::new("g", "lib"), "1", Scope::Compile), Request::new(ModuleId::new("g", "bom"), "1", Scope::Compile)]);
+        assert!(res.problems.is_empty(), "{:?}", res.problems);
+        let file = |a: &str| res.artifacts.iter().find(|x| x.coord.artifact == a).unwrap().file.clone();
+        assert!(file("lib").is_some_and(|f| f.ends_with("lib-1.jar")));
+        assert_eq!(file("bom"), None);
+    }
+
+    #[test]
+    fn selected_version_without_descriptor_is_a_problem() {
+        // a:1 constrains c to 9, which no repository has: c is selected at 9 and has no files,
+        // so the classpath is incomplete.
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        let root = d.join("m2/g/a/1");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a-1.pom"), "<project><groupId>g</groupId><artifactId>a</artifactId><version>1</version></project>").unwrap();
+        std::fs::write(
+            root.join("a-1.module"),
+            r#"{"formatVersion":"1.1","variants":[
+              {"name":"apiElements","attributes":{"org.gradle.category":"library","org.gradle.usage":"java-api"},
+               "dependencies":[{"group":"g","module":"c","version":{"requires":"1"}}],
+               "dependencyConstraints":[{"group":"g","module":"c","version":{"requires":"9"}}],
+               "files":[{"name":"a-1.jar","url":"a-1.jar"}]}
+            ]}"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("a-1.jar"), "jar").unwrap();
+        pom(d, "g", "c", "1", &[], "");
+        let r = resolver(d, Strategy::Highest);
+        let res = r.resolve(&[Request::new(ModuleId::new("g", "a"), "1", Scope::Compile)]);
+        let c = res.artifacts.iter().find(|x| x.coord.artifact == "c").unwrap();
+        assert_eq!((c.coord.version.as_str(), c.file.as_ref()), ("9", None));
+        assert!(res.problems.iter().any(|p| p.contains("g:c:9")), "{:?}", res.problems);
     }
 }
