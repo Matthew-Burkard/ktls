@@ -4375,3 +4375,74 @@ fun f() {
     );
     assert_eq!(found, vec!["UNRESOLVED_REFERENCE: DOES_NOT_EXIST", "UNRESOLVED_REFERENCE: DOES_NOT_EXIST", "UNRESOLVED_REFERENCE: toMillis"], "{found:#?}");
 }
+
+#[test]
+fn useless_elvis_on_inferred_non_null_values() {
+    if !Fixture::new().typed() {
+        return;
+    }
+    let found = compiler(
+        r#"package a
+
+class Box(val label: String, val maybe: String?) {
+    val inferred = "x"
+    val inferredNullable = maybe
+    val delegated by lazy { "x" }
+    val platform = System.getProperty("x")
+    fun name(): String = label
+    fun nullableName(): String? = maybe
+}
+
+fun f(box: Box, map: Map<String, Int>, list: List<String>, sb: StringBuilder) {
+    val notNullable = box.name()
+    println(notNullable ?: "willNeverBeChosen")
+    println(box.label ?: "a")
+    println(box.inferred ?: "b")
+    println(box.inferredNullable ?: "quiet")
+    println(box.delegated ?: "quiet")
+    println(box.platform ?: "quiet")
+    println(Other.fromOtherObject ?: "d")
+    println(box.name() ?: "c")
+    println(list.size ?: 0)
+    println(box.maybe ?: "quiet")
+    println(box.nullableName() ?: "quiet")
+    println(map["k"] ?: 0)
+    println(list.firstOrNull() ?: "quiet")
+    println(System.getProperty("x") ?: "quiet")
+    println(sb.toString() ?: "quiet")
+    var reassigned: String? = null
+    reassigned = "now set"
+    println(reassigned ?: "quiet")
+}
+
+fun <T> generic(t: T) = t ?: "quiet"
+
+object Other { val fromOtherObject = listOf(1).size.toString() }
+"#,
+    );
+    let elvis: Vec<&String> = found.iter().filter(|f| f.starts_with("USELESS_ELVIS")).collect();
+    assert_eq!(
+        elvis,
+        vec![
+            "USELESS_ELVIS: ?: \"willNeverBeChosen\"",
+            "USELESS_ELVIS: ?: \"a\"",
+            "USELESS_ELVIS: ?: \"b\"",
+            "USELESS_ELVIS: ?: \"d\"",
+            "USELESS_ELVIS: ?: \"c\"",
+            "USELESS_ELVIS: ?: 0",
+        ],
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn useless_elvis_on_property_inferred_in_another_file() {
+    let mut f = Fixture::new();
+    if !f.typed() {
+        return;
+    }
+    f.run("src/main/kotlin/a/B.kt", "package a\n\nclass Config {\n    val name = \"app\"\n    val port = 8080\n    val maybe = System.getenv(\"X\")\n}\n");
+    let (lints, text) = f.run("src/main/kotlin/a/A.kt", "package a\n\nfun f(c: Config) {\n    println(c.name ?: \"x\")\n    println(c.port ?: 0)\n    println(c.maybe ?: \"quiet\")\n}\n");
+    let found: Vec<String> = lints.iter().filter(|l| l.rule.id == "USELESS_ELVIS").map(|l| text[usize::from(l.range.start())..usize::from(l.range.end())].to_string()).collect();
+    assert_eq!(found, vec!["?: \"x\"", "?: 0"]);
+}

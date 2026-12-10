@@ -362,8 +362,11 @@ fn return_type(e: &Engine, sym: &Symbol, subst: &Subst, call: Option<&SyntaxNode
         SymbolKind::Function | SymbolKind::Property | SymbolKind::Field => {}
         _ => return None,
     }
-    // Source declarations need a written type (or a block body: Unit).
-    let ret = sym.ty.as_ref()?;
+    // Source declarations need a written type (or a block body: Unit), except properties
+    // whose initializer has a certain type.
+    let Some(ret) = sym.ty.as_ref() else {
+        return if call.is_none() { inferred_property(e, sym, smart, depth) } else { None };
+    };
     let mut s = subst.clone();
     // A member function's own type parameters shadow its class's.
     if sym.receiver.is_none() {
@@ -422,6 +425,28 @@ fn return_type(e: &Engine, sym: &Symbol, subst: &Subst, call: Option<&SyntaxNode
         t
     };
     finish(t)
+}
+
+/// A project property without a written type: the certain type of its initializer, read in
+/// its own file. Only non-null types count: a nullable `val` may be smart cast where it is
+/// read, which `smart_castable` can only see for written types. Type parameters of its class
+/// are left unknown.
+fn inferred_property(e: &Engine, sym: &Symbol, smart: bool, depth: u32) -> Option<TypeRef> {
+    if sym.kind != SymbolKind::Property || sym.modifiers.has(Modifiers::EXPECT) {
+        return None;
+    }
+    let Origin::Source { file, name_range, .. } = &sym.origin else { return None };
+    let other = if *file == e.path { None } else { Some(Engine::new(e.snap, file)?) };
+    let de = other.as_ref().unwrap_or(e);
+    let decl = crate::syntax::covering(&de.root, *name_range)?.ancestors().find(|a| a.kind() == SyntaxKind::PROPERTY)?;
+    if ast::child::<ast::TypeRef>(&decl).is_some() || decl.children().any(|c| c.kind() == SyntaxKind::PROPERTY_DELEGATE) {
+        return None;
+    }
+    let t = certain(de, &initializer(&decl)?, smart, depth + 1)?;
+    match strip(&t) {
+        TypeRef::Named { nullable: false, .. } | TypeRef::Function { nullable: false, .. } if !matches!(&t, TypeRef::Platform(_)) => finish(t),
+        _ => None,
+    }
 }
 
 /// Whether `t` has `*` or unknown type arguments.

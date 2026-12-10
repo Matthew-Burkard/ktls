@@ -713,6 +713,17 @@ fn declared_non_null(e: &Engine, expr: &SyntaxNode) -> Option<String> {
     }
 }
 
+/// The type of `expr` as shown in messages, when it is certainly non-null: inferred locals,
+/// member chains and calls. Platform types (`String!`) and `Nothing` do not count.
+fn certain_non_null(e: &Engine, expr: &SyntaxNode) -> Option<String> {
+    let t = super::certain::certain_type(e, expr, false)?;
+    match &t {
+        TypeRef::Named { fq: Some(fq), nullable: false, .. } if &**fq != "kotlin.Nothing" => Some(super::certain::shown(&t)),
+        TypeRef::Function { nullable: false, .. } => Some(super::certain::shown(&t)),
+        _ => None,
+    }
+}
+
 /// `x.member` where `x` is a local or parameter declared with a nullable type. Smart casts
 /// are not modelled, so this only reports when no use of the name in the declaring scope
 /// could narrow it (null comparisons, `!!`, `?:`, `is`, assignments, arguments, `when`
@@ -1090,7 +1101,7 @@ fn null_checks(e: &Engine, n: &SyntaxNode, out: &mut Sink) {
     let Some((l, r)) = binary_operands(n) else { return };
     match op.kind() {
         SyntaxKind::ELVIS => {
-            let Some(ty) = declared_non_null(e, &l) else { return };
+            let Some(ty) = declared_non_null(e, &l).or_else(|| certain_non_null(e, &l)) else { return };
             let range = TextRange::new(op.text_range().start(), r.text_range().end());
             let del = TextRange::new(l.text_range().end(), r.text_range().end());
             out.report(&USELESS_ELVIS, range, format!("Elvis operator (?:) always returns the left operand of non-nullable type '{ty}'."), Some(Fix::delete("Remove elvis operator", del)));
